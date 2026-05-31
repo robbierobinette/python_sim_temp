@@ -15,7 +15,7 @@ for hc in color gray ; do
 		hgray=-gray
 	fi
 
-	python ideology_histogram.py $hgrayflag --xlabel 'Distribution of Member Ideology (Nominate-dim1)'    --radius $radius --title "Current Congressional Ideology" --nominate --output $odir/current-ideology$hgray.png $odir/results-current.json > $odir/current-hist$hgray.out 2>&1 &
+	python ideology_histogram.py $hgrayflag --gray-black 0.75 --xlabel 'Distribution of Member Ideology'    --radius $radius --title "Current Congressional Ideology" --nominate --output $odir/current-ideology$hgray.png $odir/results-current.json > $odir/current-hist$hgray.out 2>&1 &
 	python ideology_histogram.py $hgrayflag --xlabel 'Distribution of Member Ideology (Population Sigma)' --radius $radius --title "Simulated Congressional Ideology With Closed Primaries" --output $odir/primary-ideology$hgray.png $odir/results-primary.json > $odir/primary-hist$hgray.out 2>&1&
 	python ideology_histogram.py $hgrayflag --xlabel 'Distribution of Member Ideology (Population Sigma)' --radius $radius --title "Simulated Congressional Ideology Under Current Rules" --output $odir/custom-ideology$hgray.png $odir/results-custom.json > $odir/custom-hist$hgray.out 2>&1&
 	python ideology_histogram.py $hgrayflag --title-font-size=18 --xlabel 'Distribution of Member Ideology (Population Sigma)' --radius $radius --title "Congressional Ideology With Top-2" --output $odir/top-2-ideology$hgray.png $odir/results-top-2.json > $odir/top-2-hist$hgray.out 2>&1&
@@ -45,7 +45,8 @@ for c in color gray ; do
 done
 
 
-python ideology_histogram.py --title-font-size 30 --partisan-lean --min=-60 --max=60 --output $odir/partisan-lean-histogram.png --title "District Partisan Lean"
+python ideology_histogram.py --title-font-size 30 --radius 12 --partisan-lean --min=-60 --max=60 --output $odir/partisan-lean-histogram.png --title "District Partisan Lean"
+python ideology_histogram.py --title-font-size 30 --radius 12 --grayscale --gray-black 60 --partisan-lean --min=-60 --max=60 --output $odir/partisan-lean-histogram-gray.png --title "District Partisan Lean"
 
 wait;
 open out/*.png

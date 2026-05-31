@@ -50,7 +50,7 @@ class IdeologyHistogram:
                  title_font_size: int = 14,
                  circle_outline: bool = True,
                  grayscale: bool = False,
-                 gray_black_magnitude: float = 2.0):
+                 gray_black_magnitude: float = 1.5):
         """
         Initialize the histogram parameters.
         
@@ -66,7 +66,7 @@ class IdeologyHistogram:
             title_font_size: Font size for the title (default: 14)
             circle_outline: If True, draw a stroke around each circle
             grayscale: If True, color circles by |value| from white (center) to black (+/- gray_black_magnitude)
-            gray_black_magnitude: Magnitude at which grayscale reaches full black (default: 2.0)
+            gray_black_magnitude: Magnitude at which grayscale reaches full black (default: 1.5)
         """
         self.width = width
         self.height = height
@@ -438,14 +438,14 @@ def main():
                        help='Output filename for the histogram (if not specified, no file is saved)')
     parser.add_argument('--display', action='store_true',
                        help='Display the histogram on screen')
-    parser.add_argument('--radius', type=float, default=2.0,
-                       help='Radius of circles in pixels (default: 2.0)')
+    parser.add_argument('--radius', type=float, default=6.0,
+                       help='Radius of circles in pixels (default: 6.0)')
     parser.add_argument('--no-circle-outline', action='store_true',
                        help='Do not draw a stroke around each circle')
     parser.add_argument('--grayscale', action='store_true',
-                       help='Color circles by |value|: white at center fading to black at +/- --gray-black (Dem at -2 and Rep at +2 are both black)')
-    parser.add_argument('--gray-black', type=float, default=2.0,
-                       help='Magnitude at which grayscale reaches full black (default: 2.0)')
+                       help='Color circles by |value|: white at center fading to black at +/- --gray-black (Dem at -1.5 and Rep at +1.5 are both black)')
+    parser.add_argument('--gray-black', type=float, default=1.5,
+                       help='Magnitude at which grayscale reaches full black (default: 1.5)')
     parser.add_argument('--min', type=float, default=-2.5,
                        help='Minimum domain value (default: -2.5)')
     parser.add_argument('--max', type=float, default=2.5,
