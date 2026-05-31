@@ -54,6 +54,10 @@ REPRESENTATION_COLORMAP = mcolors.LinearSegmentedColormap.from_list(
     'representation', ['#000000', '#000000', '#A52A2A', '#FFA500', '#ffff00', '#008000']  # Black -> Brown -> Orange -> Yellow -> Green
 )
 
+GRAYSCALE_COLORMAP = mcolors.LinearSegmentedColormap.from_list(
+    'representation_grayscale', ['#000000', '#ffffff']  # Black -> White
+)
+
 
 def get_representation_color(satisfaction: float) -> str:
     """
@@ -75,6 +79,27 @@ def get_representation_color(satisfaction: float) -> str:
     rgb = REPRESENTATION_COLORMAP(satisfaction)
     
     # Convert to hex color
+    return mcolors.rgb2hex(rgb)
+
+
+def get_representation_grayscale_color(satisfaction: float) -> str:
+    """
+    Get grayscale color for voter satisfaction (representation).
+
+    Scale: score 20 = black, score 100 = white.
+    This maps satisfaction values 0.2-1.0 to a 0.0-1.0 grayscale range.
+
+    Args:
+        satisfaction: Voter satisfaction value (typically 0.0 to 1.0)
+
+    Returns:
+        Hex color string
+    """
+    # Map satisfaction 0.2-1.0 to grayscale 0.0-1.0, then clamp.
+    normalized = (satisfaction - 0.2) / 0.8
+    normalized = max(0.0, min(1.0, normalized))
+
+    rgb = GRAYSCALE_COLORMAP(normalized)
     return mcolors.rgb2hex(rgb)
 
 
@@ -104,7 +129,7 @@ def get_ideology_color(ideology: float, gradient_min: float = -1.5, gradient_max
     return mcolors.rgb2hex(rgb)
 
 
-def create_gradient_scale(height: int = 400, font_size: int = 24) -> alt.Chart:
+def create_gradient_scale(height: int = 400, font_size: int = 24, grayscale: bool = False) -> alt.Chart:
     """
     Create a vertical gradient scale for the representation colormap.
     
@@ -126,10 +151,11 @@ def create_gradient_scale(height: int = 400, font_size: int = 24) -> alt.Chart:
         'x2': [1] * 81
     })
     
-    # Add colors based on the representation colormap
-    # Map 20-100 to 0.2-1.0 in the satisfaction scale
+    # Add colors based on the selected colormap.
+    # Map 20-100 to 0.2-1.0 in the satisfaction scale.
+    color_func = get_representation_grayscale_color if grayscale else get_representation_color
     gradient_data['color'] = gradient_data['y'].apply(
-        lambda v: get_representation_color((v - 20) / 80 * 0.8 + 0.2)
+        lambda v: color_func((v - 20) / 80 * 0.8 + 0.2)
     )
     
     # Create the gradient bar using mark_rect with y and y2
@@ -189,7 +215,8 @@ def draw_us_map(
     title: str = "US Congressional Districts (119th Congress)",
     width: int = 950,
     height: int = 550,
-    title_font_size: int = 26
+    title_font_size: int = 26,
+    grayscale: bool = False
 ):
     """
     Draw a map of US congressional districts using AlbersUSA projection.
@@ -207,6 +234,7 @@ def draw_us_map(
         width: Width of the output map in pixels
         height: Height of the output map in pixels
         title_font_size: Font size for the title and scale (default: 26)
+        grayscale: Use grayscale for representation colorization (20=black, 100=white)
     """
     # Load results data if provided
     results_data = None
@@ -270,7 +298,10 @@ def draw_us_map(
                     # Color by voter satisfaction
                     satisfaction = result.get('voter_satisfaction')
                     if satisfaction is not None:
-                        districts_gdf.at[idx, 'color'] = get_representation_color(satisfaction)
+                        if grayscale:
+                            districts_gdf.at[idx, 'color'] = get_representation_grayscale_color(satisfaction)
+                        else:
+                            districts_gdf.at[idx, 'color'] = get_representation_color(satisfaction)
                         colored_count += 1
                 
                 elif colorization == 'winner_ideology':
@@ -283,20 +314,35 @@ def draw_us_map(
     # ========================================================================
     
     
+    # Use black outlines for grayscale maps, white otherwise.
+    boundary_color = 'black' if grayscale else 'white'
+
+    # Build state boundaries by dissolving districts by state code (first 2 chars of OFFICE_ID).
+    states_gdf = districts_gdf.copy()
+    states_gdf['state_code'] = states_gdf['OFFICE_ID'].astype(str).str[:2]
+    states_gdf = states_gdf.dissolve(by='state_code').reset_index()
+
     # Create the base geographic chart
     districts_layer = alt.Chart(districts_gdf).mark_geoshape(
-        stroke='white',
+        stroke=boundary_color,
         strokeWidth=0.5
     ).encode(
         color=alt.Color('color:N', scale=None)  # Use colors as-is, no scale transformation
     ).properties(
         title=alt.TitleParams(text=title, fontSize=title_font_size)
     )
+
+    # Draw state outlines on top of districts.
+    state_boundaries_layer = alt.Chart(states_gdf).mark_geoshape(
+        fillOpacity=0,
+        stroke=boundary_color,
+        strokeWidth=1.2
+    )
     
     # Apply the albersUsa projection (this is the key!)
     # This projection automatically positions Alaska, Hawaii, and Puerto Rico
     # in the lower-left corner, just like d3.geoAlbersUsa()
-    map_chart = districts_layer.project(
+    map_chart = alt.layer(districts_layer, state_boundaries_layer).project(
         type='albersUsa'
     ).properties(
         width=width,
@@ -305,7 +351,11 @@ def draw_us_map(
     
     # Add gradient scale on the left if using representation colorization
     if colorization == 'representation':
-        gradient_scale = create_gradient_scale(height=height, font_size=title_font_size - 2)
+        gradient_scale = create_gradient_scale(
+            height=height,
+            font_size=title_font_size - 2,
+            grayscale=grayscale
+        )
         final_map = alt.hconcat(gradient_scale, map_chart, spacing=20).configure_view(
             strokeWidth=0  # Remove border around the chart
         )
@@ -373,6 +423,11 @@ def main():
         default=30,
         help='Font size for title and scale (default: 30)'
     )
+    parser.add_argument(
+        '--grayscale',
+        action='store_true',
+        help='Use grayscale for representation maps (20=black, 100=white)'
+    )
     
     args = parser.parse_args()
     
@@ -398,7 +453,8 @@ def main():
         title=args.title,
         width=args.width,
         height=args.height,
-        title_font_size=args.font_size
+        title_font_size=args.font_size,
+        grayscale=args.grayscale
     )
 
 

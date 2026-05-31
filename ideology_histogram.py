@@ -20,7 +20,8 @@ import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.patches as patches
 import matplotlib.colors as mcolors
-from typing import List, Tuple
+from matplotlib.gridspec import GridSpec
+from typing import List, Optional, Tuple
 from dataclasses import dataclass
 import argparse
 import sys
@@ -40,13 +41,16 @@ class IdeologyHistogram:
     def __init__(self, 
                  width: int = 1000,
                  height: int = 600,
-                 radius: float = 12.0,
+                 radius: float = 2.0,
                  domain_min: float = None,
                  domain_max: float = None,
                  gradient_min: float = -1.0,
                  gradient_max: float = 1.0,
                  title: str = "Histogram",
-                 title_font_size: int = 14):
+                 title_font_size: int = 14,
+                 circle_outline: bool = True,
+                 grayscale: bool = False,
+                 gray_black_magnitude: float = 2.0):
         """
         Initialize the histogram parameters.
         
@@ -60,10 +64,16 @@ class IdeologyHistogram:
             gradient_max: Maximum value for red in gradient (default: 1.5)
             title: Title for the histogram (default: "Histogram")
             title_font_size: Font size for the title (default: 14)
+            circle_outline: If True, draw a stroke around each circle
+            grayscale: If True, color circles by |value| from white (center) to black (+/- gray_black_magnitude)
+            gray_black_magnitude: Magnitude at which grayscale reaches full black (default: 2.0)
         """
         self.width = width
         self.height = height
         self.radius = radius
+        self.circle_outline = circle_outline
+        self.grayscale = grayscale
+        self.gray_black_magnitude = gray_black_magnitude
         self.domain_min = domain_min
         self.domain_max = domain_max
         self.range = self.domain_max - self.domain_min
@@ -74,7 +84,7 @@ class IdeologyHistogram:
         
         # Calculate layout parameters similar to TypeScript code
         self.diameter = 2 * self.radius
-        self.spacing = self.diameter - 2
+        self.spacing = self.diameter - 1
         self.n_buckets = int(self.width / self.spacing)
         
         # Y position where histogram bars start (from bottom)
@@ -84,16 +94,28 @@ class IdeologyHistogram:
         self.color_map = mcolors.LinearSegmentedColormap.from_list(
             'ideology', ['#0000ff', '#8000ff', '#ff0000']
         )
-    
+
+        # Grayscale map fades from white (center) to black (extremes).
+        self.gray_color_map = mcolors.LinearSegmentedColormap.from_list(
+            'ideology_grayscale', ['#ffffff', '#000000']
+        )
+
     def value_to_color(self, value: float) -> str:
         """Convert an ideology value to a color using the gradient."""
+        if self.grayscale:
+            # Color by magnitude: white at center, black at +/- gray_black_magnitude.
+            # A Democrat at -2 and a Republican at +2 are both black.
+            normalized = abs(value) / self.gray_black_magnitude
+            normalized = max(0.0, min(1.0, normalized))
+            return mcolors.rgb2hex(self.gray_color_map(normalized))
+
         # Normalize value to [0, 1] range based on gradient_min and gradient_max
         normalized = (value - self.gradient_min) / (self.gradient_max - self.gradient_min)
         normalized = max(0.0, min(1.0, normalized))  # Clamp to [0, 1]
-        
+
         # Get RGB color from colormap
         rgb = self.color_map(normalized)
-        
+
         # Convert to hex color
         return mcolors.rgb2hex(rgb)
     
@@ -159,86 +181,105 @@ class IdeologyHistogram:
         
         return circle_positions, bucket_counts
     
-    def create_histogram(self, data_points: List[DataPoint], x_labels: List[str] = None, x_label_values: List[float] = None, output_filename: str = None, display: bool = False, xlabel: str = 'Values'):
-        """Create and save the histogram visualization."""
-        # Calculate circle positions
-        circle_positions, bucket_counts = self.calculate_circle_positions(data_points)
-        
-        # Set y-axis height based on actual data with padding for title and labels
-        max_bucket_height = max(bucket_counts) * self.spacing
+    def _panel_height_from_counts(self, bucket_counts: List[int]) -> float:
+        max_bucket_height = max(bucket_counts, default=0) * self.spacing
         padding = 100  # Space for title and labels
-        max_height = max_bucket_height + padding
-        
-        # Create figure with fixed aspect ratio to prevent circle distortion
-        # Use a minimum height to ensure circles don't get too distorted
-        min_height = 400  # Minimum figure height in pixels
-        actual_height = max(max_height, min_height)
-        
-        fig, ax = plt.subplots(figsize=(self.width/100, actual_height/100), dpi=100)
-        ax.set_xlim(0, self.width)
-        ax.set_ylim(0, max_height)
-        
-        # Set equal aspect ratio to prevent circle distortion
-        ax.set_aspect('equal', adjustable='box')
-        
-        # Draw circles for each data point
-        for x, y, data_point in circle_positions:
-            circle = patches.Circle((x, y), self.radius, 
-                                  facecolor=data_point.color, 
-                                  edgecolor='white', 
-                                  linewidth=0.5,
-                                  alpha=0.8)
-            ax.add_patch(circle)
-        
-        # Create x-axis labels - use provided labels or default empty labels
+        min_height = 400
+        return max(max_bucket_height + padding, min_height)
+
+    def _tick_positions(
+        self,
+        x_labels: List[str],
+        x_label_values: Optional[List[float]],
+    ) -> List[float]:
+        if x_label_values is not None:
+            return [
+                (val - self.domain_min) / self.range * self.width
+                for val in x_label_values
+            ]
+        return np.linspace(0, self.width, len(x_labels)).tolist()
+
+    def draw_panel_on_axes(
+        self,
+        ax,
+        circle_positions: List[Tuple[float, float, DataPoint]],
+        max_height: float,
+        x_labels: Optional[List[str]],
+        x_label_values: Optional[List[float]],
+        xlabel: str,
+        panel_title: str,
+        show_x_axis: bool,
+    ) -> None:
+        """Draw one circle histogram panel on an existing axes (shared domain in self)."""
         if x_labels is None:
             x_labels = [''] * self.n_buckets
-        
-        # Map labels to their proper positions based on their values
-        if x_label_values is not None:
-            # Calculate positions based on actual values in the domain
-            label_positions = []
-            for val in x_label_values:
-                # Convert value to x position: (value - domain_min) / range * width
-                x_pos = (val - self.domain_min) / self.range * self.width
-                label_positions.append(x_pos)
-        else:
-            # Fall back to evenly distributed labels
-            label_positions = np.linspace(0, self.width, len(x_labels))
-        
-        ax.set_xticks(label_positions)
-        ax.set_xticklabels(x_labels)
-        ax.set_xlabel(xlabel, fontsize=12)
-        
-        # Remove y-axis tick labels but keep the axis
-        ax.set_yticks([])
-        ax.set_ylabel('Count', fontsize=12)
-        ax.set_title(self.title, fontsize=self.title_font_size, fontweight='bold')
-        
-        # No legend needed for gradient coloring
-        
-        # Set proper y-axis limits (0 at bottom, growing upward)
+
+        ax.set_xlim(0, self.width)
         ax.set_ylim(0, max_height)
-        
-        # Remove top and right spines for cleaner look
+        ax.set_aspect('equal', adjustable='box')
+
+        if self.circle_outline:
+            # White strokes vanish on the white center circles in grayscale mode,
+            # so use a mid-gray outline that stays visible across the whole range.
+            outline_color = '#808080' if self.grayscale else 'white'
+            edge_kw = dict(edgecolor=outline_color, linewidth=0.5)
+        else:
+            edge_kw = dict(edgecolor='none', linewidth=0)
+        for x, y, data_point in circle_positions:
+            circle = patches.Circle(
+                (x, y),
+                self.radius,
+                facecolor=data_point.color,
+                alpha=0.8,
+                **edge_kw,
+            )
+            ax.add_patch(circle)
+
+        label_positions = self._tick_positions(x_labels, x_label_values)
+        if show_x_axis:
+            ax.set_xticks(label_positions)
+            ax.set_xticklabels(x_labels)
+            ax.set_xlabel(xlabel, fontsize=12)
+            ax.set_ylabel('Count', fontsize=12)
+        else:
+            ax.set_xticks([])
+            ax.set_xticklabels([])
+            ax.set_ylabel('')
+
+        ax.set_yticks([])
+        ax.set_title(panel_title, fontsize=self.title_font_size, fontweight='bold')
+        ax.set_ylim(0, max_height)
         ax.spines['top'].set_visible(False)
         ax.spines['right'].set_visible(False)
-        
-        # Add grid for better readability
         ax.grid(True, alpha=0.3, axis='y')
-        
-        # Adjust layout
+
+    def create_histogram(self, data_points: List[DataPoint], x_labels: List[str] = None, x_label_values: List[float] = None, output_filename: str = None, display: bool = False, xlabel: str = 'Values'):
+        """Create and save the histogram visualization."""
+        circle_positions, bucket_counts = self.calculate_circle_positions(data_points)
+        max_height = self._panel_height_from_counts(bucket_counts)
+
+        fig, ax = plt.subplots(figsize=(self.width/100, max_height/100), dpi=100)
+        self.draw_panel_on_axes(
+            ax,
+            circle_positions,
+            max_height,
+            x_labels,
+            x_label_values,
+            xlabel,
+            self.title,
+            show_x_axis=True,
+        )
+
         plt.tight_layout()
-        
-        # Save to file or display based on flags
+
         if output_filename:
             plt.savefig(output_filename, dpi=300, bbox_inches='tight')
-        
+
         if display:
             plt.show()
         else:
-            plt.close()  # Close the figure to free memory
-        
+            plt.close()
+
 
 def load_ideology_data(filename: str, use_nominate: bool = False) -> Tuple[List[float], List[str]]:
     """Load ideology data from JSON file and return values and labels.
@@ -330,6 +371,63 @@ def load_partisan_lean_data(filename: str) -> Tuple[List[float], List[str]]:
     return values, party
 
 
+def _map_hsall_party_code(party_code: str) -> str:
+    """Map HSall party_code to short labels (same as generate_current_results)."""
+    party_map = {
+        '100': 'Dem',
+        '200': 'Rep',
+        '328': 'Ind',
+        '329': 'Ind',
+    }
+    return party_map.get(party_code, 'Other')
+
+
+def load_hsall_nominate(
+    filename: str,
+    congress: str,
+    exclude_territory_delegates: bool = True,
+) -> Tuple[List[float], List[str]]:
+    """Load NOMINATE dim1 from HSall_members.csv for one House Congress.
+
+    Args:
+        filename: Path to HSall_members.csv
+        congress: Congress number as string (e.g. '113' for the Congress in session during 2014)
+        exclude_territory_delegates: If True, drop AS, GU, MP, VI, DC (non-voting), matching generate_current_results
+
+    Returns:
+        Tuple of (nominate_dim1 values, party labels)
+    """
+    territory_delegates = frozenset(['AS', 'GU', 'MP', 'VI', 'DC'])
+    values: List[float] = []
+    party: List[str] = []
+
+    with open(filename, 'r', encoding='utf-8') as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            if row.get('congress') != congress or row.get('chamber') != 'House':
+                continue
+            if not row.get('nominate_dim1'):
+                continue
+            state = row.get('state_abbrev', '')
+            if exclude_territory_delegates and state in territory_delegates:
+                continue
+            values.append(float(row['nominate_dim1']))
+            party.append(_map_hsall_party_code(row.get('party_code', '')))
+
+    return values, party
+
+
+def parse_custom_xtick_labels(args) -> Optional[Tuple[List[str], List[float]]]:
+    """If ``--xtick-labels`` or ``--labels`` is set, return tick labels and domain positions."""
+    spec = (getattr(args, 'xtick_labels', '') or getattr(args, 'labels', '') or '').strip()
+    if not spec:
+        return None
+    # Split on commas; consecutive commas yield empty strings (blank tick labels).
+    labels = [s.strip() for s in spec.split(',')]
+    values = np.linspace(args.min, args.max, len(labels)).tolist()
+    return labels, values
+
+
 def main():
     """Main function to generate the ideology histogram."""
     # Set up command line argument parsing
@@ -340,8 +438,14 @@ def main():
                        help='Output filename for the histogram (if not specified, no file is saved)')
     parser.add_argument('--display', action='store_true',
                        help='Display the histogram on screen')
-    parser.add_argument('--radius', type=float, default=12.0,
-                       help='Radius of circles in pixels (default: 12.0)')
+    parser.add_argument('--radius', type=float, default=2.0,
+                       help='Radius of circles in pixels (default: 2.0)')
+    parser.add_argument('--no-circle-outline', action='store_true',
+                       help='Do not draw a stroke around each circle')
+    parser.add_argument('--grayscale', action='store_true',
+                       help='Color circles by |value|: white at center fading to black at +/- --gray-black (Dem at -2 and Rep at +2 are both black)')
+    parser.add_argument('--gray-black', type=float, default=2.0,
+                       help='Magnitude at which grayscale reaches full black (default: 2.0)')
     parser.add_argument('--min', type=float, default=-2.5,
                        help='Minimum domain value (default: -2.5)')
     parser.add_argument('--max', type=float, default=2.5,
@@ -350,16 +454,83 @@ def main():
                        help='Title for the histogram (default: "Histogram")')
     parser.add_argument('--xlabel', type=str, default='Member Partisanship',
                        help='Label for the x-axis (default: "Member Partisanship")')
-    parser.add_argument('--labels', type=str, default="",
-                       help='Labels for the histogram (default: is numeric lables if not specified)')
+    parser.add_argument('--xtick-labels', type=str, default='',
+                       help='Comma-separated x-axis tick labels (overrides defaults; positions evenly spaced in [--min, --max]; use consecutive commas for an empty label, e.g. a,,b)')
+    parser.add_argument('--labels', type=str, default='',
+                       help='Alias for --xtick-labels (comma-separated)')
     parser.add_argument('--nominate', action='store_true',
                        help='Use nominate_dim1 values instead of winner_ideology (typically ranges from -1 to 1)')
     parser.add_argument('--partisan-lean', action='store_true',
                        help='Use partisan lean data from CookPoliticalData.csv (ranges from -50 to 50)')
+    parser.add_argument('--hsall', action='store_true',
+                       help='Load NOMINATE dim1 from HSall_members.csv (use with --congress)')
+    parser.add_argument('--hsall-csv', type=str, default='HSall_members.csv',
+                       help='Path to HSall_members.csv (default: HSall_members.csv)')
+    parser.add_argument('--congress', type=str, default=None,
+                       help='Congress number for --hsall (e.g. 113 for calendar year 2014)')
+    parser.add_argument('--unit-normal', action='store_true',
+                       help='Plot stratified quantiles of N(0,1) (use --samples; same circle layout as other modes)')
+    parser.add_argument('--stacked-normals', action='store_true',
+                       help='Three stacked stratified normal panels (shared --min/--max); distributions fixed; counts from --stacked-sizes')
+    parser.add_argument('--stacked-sizes', type=str, default='1000,2000,2000',
+                       help='With --stacked-normals: comma-separated sample counts for top, middle, bottom (default: 1000,2000,2000)')
+    parser.add_argument('--stacked-heights', type=str, default=None,
+                       help='With --stacked-normals: optional three comma-separated positive numbers for row height ratios (default: from each panel data height)')
+    parser.add_argument('--stacked-spacing', type=float, default=0.18,
+                       help='With --stacked-normals: vertical gap between panels (GridSpec hspace; default: 0.18)')
+    parser.add_argument('--samples', type=int, default=1000,
+                       help='Number of stratified samples for --unit-normal (default: 1000)')
     parser.add_argument('--title-font-size', type=int, default=14,
                        help='Font size for the title (default: 14)')
     
     args = parser.parse_args()
+
+    if args.hsall and args.congress is None:
+        print("Error: --hsall requires --congress (e.g. --congress 113 for 2014).")
+        sys.exit(1)
+    if args.hsall and args.partisan_lean:
+        print("Error: --hsall cannot be used with --partisan-lean.")
+        sys.exit(1)
+    if args.unit_normal and args.partisan_lean:
+        print("Error: --unit-normal cannot be used with --partisan-lean.")
+        sys.exit(1)
+    if args.unit_normal and args.hsall:
+        print("Error: --unit-normal cannot be used with --hsall.")
+        sys.exit(1)
+    if args.unit_normal and args.nominate:
+        print("Error: --unit-normal cannot be used with --nominate.")
+        sys.exit(1)
+    if args.unit_normal and args.samples < 1:
+        print("Error: --samples must be at least 1.")
+        sys.exit(1)
+    if args.stacked_normals and (
+        args.unit_normal or args.hsall or args.partisan_lean or args.nominate
+    ):
+        print(
+            "Error: --stacked-normals cannot be used with --unit-normal, --hsall, "
+            "--partisan-lean, or --nominate."
+        )
+        sys.exit(1)
+
+    unit_normal_values = None
+    if args.unit_normal:
+        from scipy.stats import norm
+        from sampling_utils import stratified_quantile_samples
+
+        unit_normal_values = stratified_quantile_samples(
+            args.samples,
+            norm(loc=0, scale=1),
+            finite_last_quantile=True,
+        )
+        if args.min == -2.5 and args.max == 2.5:
+            x_mag = float(max(-unit_normal_values.min(), unit_normal_values.max()))
+            pad = 0.02 * x_mag if x_mag > 0 else 1.0
+            args.min = -x_mag - pad
+            args.max = x_mag + pad
+        if args.title == 'Histogram':
+            args.title = f'Standard normal — {args.samples} stratified quantiles'
+        if args.xlabel == 'Member Partisanship':
+            args.xlabel = 'z (standard units)'
     
     # Adjust defaults for partisan-lean mode
     if args.partisan_lean:
@@ -371,8 +542,8 @@ def main():
         if args.xlabel == 'Member Partisanship':
             args.xlabel = 'District Partisan Lean'
     
-    # Adjust defaults for nominate mode
-    if args.nominate:
+    # Adjust defaults for nominate mode (and HSall, which uses raw dim1)
+    if not args.unit_normal and not args.stacked_normals and (args.nominate or args.hsall):
         # If min/max are at defaults, adjust them for nominate range
         if args.min == -2.5 and args.max == 2.5:
             args.min = -1.0
@@ -380,7 +551,13 @@ def main():
     
     gradient_min = -1.5
     gradient_max = 1.5
-    if args.nominate:
+    if args.stacked_normals:
+        gradient_min = args.min
+        gradient_max = args.max
+    elif args.unit_normal:
+        gradient_min = args.min
+        gradient_max = args.max
+    elif args.nominate or args.hsall:
         gradient_min = -0.5
         gradient_max = 0.5
     elif args.partisan_lean:
@@ -395,14 +572,127 @@ def main():
                     gradient_min=gradient_min,
                     gradient_max=gradient_max,
                     title=args.title,
-                    title_font_size=args.title_font_size)
+                    title_font_size=args.title_font_size,
+                    circle_outline=not args.no_circle_outline,
+                    grayscale=args.grayscale,
+                    gray_black_magnitude=args.gray_black)
     
     try:
+        if args.stacked_normals:
+            from scipy.stats import norm
+            from sampling_utils import stratified_quantile_samples
+
+            try:
+                size_parts = [p.strip() for p in args.stacked_sizes.split(',')]
+                if len(size_parts) != 3:
+                    raise ValueError('need exactly three values')
+                n_top, n_mid, n_bot = (int(p) for p in size_parts)
+            except ValueError:
+                print(
+                    "Error: --stacked-sizes must be three comma-separated integers "
+                    "(e.g. 1000,2000,2000)."
+                )
+                sys.exit(1)
+            if min(n_top, n_mid, n_bot) < 1:
+                print("Error: each --stacked-sizes value must be at least 1.")
+                sys.exit(1)
+
+            rows_spec = [
+                (n_top, 0.0, 1.5, f'μ = 0, σ = 1.5, n = {n_top}'),
+                (n_mid, -1.0, 1.0, f'μ = −1, σ = 1, n = {n_mid}'),
+                (n_bot, 1.0, 1.0, f'μ = +1, σ = 1, n = {n_bot}'),
+            ]
+            custom_ticks = parse_custom_xtick_labels(args)
+            if custom_ticks:
+                ideology_labels, ideology_values = custom_ticks
+            else:
+                tick_vals = np.linspace(args.min, args.max, 5)
+                ideology_labels = [f'{t:.1f}' for t in tick_vals]
+                ideology_values = tick_vals.tolist()
+
+            panels = []
+            for n_samp, mu, sigma, subtitle in rows_spec:
+                vals = stratified_quantile_samples(
+                    n_samp,
+                    norm(loc=mu, scale=sigma),
+                    finite_last_quantile=True,
+                )
+                dp = histogram.create_data_points(vals, [''] * len(vals))
+                pos, counts = histogram.calculate_circle_positions(dp)
+                max_h = histogram._panel_height_from_counts(counts)
+                panels.append((pos, max_h, subtitle))
+
+            data_heights = [p[1] for p in panels]
+            if args.stacked_heights:
+                try:
+                    h_parts = [p.strip() for p in args.stacked_heights.split(',')]
+                    if len(h_parts) != 3:
+                        raise ValueError('need exactly three values')
+                    height_ratios = [float(p) for p in h_parts]
+                except ValueError:
+                    print(
+                        "Error: --stacked-heights must be three comma-separated numbers "
+                        "(e.g. 1,1,1 or 2,3,1)."
+                    )
+                    sys.exit(1)
+                if min(height_ratios) <= 0:
+                    print("Error: each --stacked-heights value must be positive.")
+                    sys.exit(1)
+            else:
+                height_ratios = data_heights
+
+            if args.stacked_spacing < 0:
+                print("Error: --stacked-spacing must be non-negative.")
+                sys.exit(1)
+
+            fig = plt.figure(
+                figsize=(histogram.width / 100, sum(data_heights) / 100 * 1.08),
+                dpi=100,
+            )
+            gs = GridSpec(
+                3,
+                1,
+                figure=fig,
+                height_ratios=height_ratios,
+                hspace=args.stacked_spacing,
+            )
+            for i, (pos, max_h, subtitle) in enumerate(panels):
+                ax = fig.add_subplot(gs[i, 0])
+                histogram.draw_panel_on_axes(
+                    ax,
+                    pos,
+                    max_h,
+                    ideology_labels,
+                    ideology_values,
+                    args.xlabel,
+                    subtitle,
+                    show_x_axis=(i == len(panels) - 1),
+                )
+            if args.title != 'Histogram':
+                fig.suptitle(
+                    args.title,
+                    fontsize=args.title_font_size + 2,
+                    fontweight='bold',
+                )
+                fig.subplots_adjust(top=0.93)
+            out_path = args.output or 'stacked_normals.png'
+            plt.savefig(out_path, dpi=300, bbox_inches='tight')
+            if args.display:
+                plt.show()
+            else:
+                plt.close()
+            return
+
         # Load data from appropriate source
         if args.partisan_lean:
             # Load partisan lean data from CSV
             csv_file = 'CookPoliticalData.csv'
             values, party = load_partisan_lean_data(csv_file)
+        elif args.unit_normal:
+            values = unit_normal_values.tolist()
+            party = [''] * len(values)
+        elif args.hsall:
+            values, party = load_hsall_nominate(args.hsall_csv, args.congress)
         else:
             # Load data from JSON file
             values, party = load_ideology_data(args.json_file, use_nominate=args.nominate)
@@ -411,6 +701,10 @@ def main():
         if len(values) == 0:
             if args.partisan_lean:
                 print("Error: No partisan lean data found in CookPoliticalData.csv")
+            elif args.unit_normal:
+                print("Error: No unit-normal samples (unexpected).")
+            elif args.hsall:
+                print(f"Error: No House rows with NOMINATE dim1 found in {args.hsall_csv} for Congress {args.congress}.")
             elif args.nominate:
                 print("Error: No nominate_dim1 values found in the JSON file.")
                 print("The --nominate flag requires data with nominate_dim1 fields.")
@@ -423,16 +717,20 @@ def main():
         data_points = histogram.create_data_points(values, party)
         
         # Define ideology labels for x-axis
-        if args.labels:
-            ideology_labels = args.labels.split(",")
-            ideology_values = None  # User-provided labels, evenly distribute them
+        custom_ticks = parse_custom_xtick_labels(args)
+        if custom_ticks:
+            ideology_labels, ideology_values = custom_ticks
         else:
             # Generate numeric labels based on mode
             if args.partisan_lean:
                 # For partisan lean mode, use D+40 to R+40 range
                 ideology_labels = ['D+40', 'D+20', 'EVEN', 'R+20', 'R+40']
                 ideology_values = [-40.0, -20.0, 0.0, 20.0, 40.0]
-            elif args.nominate:
+            elif args.unit_normal:
+                tick_vals = np.linspace(args.min, args.max, 5)
+                ideology_values = tick_vals.tolist()
+                ideology_labels = [f'{t:.1f}' for t in tick_vals]
+            elif args.nominate or args.hsall:
                 # For nominate mode, use -1 to 1 range
                 ideology_labels = ['-1.0', '-0.5', '0.0', '0.5', '1.0']
                 ideology_values = [-1.0, -0.5, 0.0, 0.5, 1.0]
@@ -447,6 +745,10 @@ def main():
     except FileNotFoundError:
         if args.partisan_lean:
             print("Error: CookPoliticalData.csv not found.")
+        elif args.unit_normal:
+            print("Error: Missing dependency file (unexpected for --unit-normal).")
+        elif args.hsall:
+            print(f"Error: {args.hsall_csv} not found.")
         else:
             print(f"Error: {args.json_file} not found.")
         sys.exit(1)
