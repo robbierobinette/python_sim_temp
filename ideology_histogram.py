@@ -27,6 +27,17 @@ import argparse
 import sys
 
 
+# Default x-axis tick labels for ideology histograms, left (liberal) to right
+# (conservative). Mapped onto 5 evenly spaced positions across [--min, --max].
+IDEOLOGY_WORD_LABELS = [
+    'Extremely Liberal',
+    'Liberal',
+    'Balanced',
+    'Conservative',
+    'Extremely Conservative',
+]
+
+
 @dataclass
 class DataPoint:
     """Represents a data point with value and optional metadata."""
@@ -49,6 +60,7 @@ class IdeologyHistogram:
                  title: str = "Histogram",
                  title_font_size: int = 14,
                  circle_outline: bool = True,
+                 circle_outline_color: str = None,
                  grayscale: bool = False,
                  gray_black_magnitude: float = 1.5):
         """
@@ -72,6 +84,7 @@ class IdeologyHistogram:
         self.height = height
         self.radius = radius
         self.circle_outline = circle_outline
+        self.circle_outline_color = circle_outline_color
         self.grayscale = grayscale
         self.gray_black_magnitude = gray_black_magnitude
         self.domain_min = domain_min
@@ -219,9 +232,12 @@ class IdeologyHistogram:
         ax.set_aspect('equal', adjustable='box')
 
         if self.circle_outline:
-            # White strokes vanish on the white center circles in grayscale mode,
-            # so use a mid-gray outline that stays visible across the whole range.
-            outline_color = '#808080' if self.grayscale else 'white'
+            if self.circle_outline_color is not None:
+                outline_color = self.circle_outline_color
+            else:
+                # White strokes vanish on the white center circles in grayscale mode,
+                # so use a mid-gray outline that stays visible across the whole range.
+                outline_color = '#808080' if self.grayscale else 'white'
             edge_kw = dict(edgecolor=outline_color, linewidth=0.5)
         else:
             edge_kw = dict(edgecolor='none', linewidth=0)
@@ -442,6 +458,8 @@ def main():
                        help='Radius of circles in pixels (default: 6.0)')
     parser.add_argument('--no-circle-outline', action='store_true',
                        help='Do not draw a stroke around each circle')
+    parser.add_argument('--circle-outline-color', type=str, default=None,
+                       help='Color for the circle outline stroke (default: white, or gray in --grayscale mode)')
     parser.add_argument('--grayscale', action='store_true',
                        help='Color circles by |value|: white at center fading to black at +/- --gray-black (Dem at -1.5 and Rep at +1.5 are both black)')
     parser.add_argument('--gray-black', type=float, default=1.5,
@@ -472,6 +490,8 @@ def main():
                        help='Plot stratified quantiles of N(0,1) (use --samples; same circle layout as other modes)')
     parser.add_argument('--stacked-normals', action='store_true',
                        help='Three stacked stratified normal panels (shared --min/--max); distributions fixed; counts from --stacked-sizes')
+    parser.add_argument('--combined-normals', action='store_true',
+                       help='Single histogram combining the three stratified normals; Republicans layered at the bottom, then Democrats, then Independents on top (counts from --stacked-sizes)')
     parser.add_argument('--stacked-sizes', type=str, default='1000,2000,2000',
                        help='With --stacked-normals: comma-separated sample counts for top, middle, bottom (default: 1000,2000,2000)')
     parser.add_argument('--stacked-heights', type=str, default=None,
@@ -503,13 +523,16 @@ def main():
     if args.unit_normal and args.samples < 1:
         print("Error: --samples must be at least 1.")
         sys.exit(1)
-    if args.stacked_normals and (
+    if (args.stacked_normals or args.combined_normals) and (
         args.unit_normal or args.hsall or args.partisan_lean or args.nominate
     ):
         print(
-            "Error: --stacked-normals cannot be used with --unit-normal, --hsall, "
-            "--partisan-lean, or --nominate."
+            "Error: --stacked-normals/--combined-normals cannot be used with "
+            "--unit-normal, --hsall, --partisan-lean, or --nominate."
         )
+        sys.exit(1)
+    if args.stacked_normals and args.combined_normals:
+        print("Error: --stacked-normals and --combined-normals are mutually exclusive.")
         sys.exit(1)
 
     unit_normal_values = None
@@ -543,7 +566,7 @@ def main():
             args.xlabel = 'District Partisan Lean'
     
     # Adjust defaults for nominate mode (and HSall, which uses raw dim1)
-    if not args.unit_normal and not args.stacked_normals and (args.nominate or args.hsall):
+    if not args.unit_normal and not args.stacked_normals and not args.combined_normals and (args.nominate or args.hsall):
         # If min/max are at defaults, adjust them for nominate range
         if args.min == -2.5 and args.max == 2.5:
             args.min = -1.0
@@ -551,7 +574,7 @@ def main():
     
     gradient_min = -1.5
     gradient_max = 1.5
-    if args.stacked_normals:
+    if args.stacked_normals or args.combined_normals:
         gradient_min = args.min
         gradient_max = args.max
     elif args.unit_normal:
@@ -574,6 +597,7 @@ def main():
                     title=args.title,
                     title_font_size=args.title_font_size,
                     circle_outline=not args.no_circle_outline,
+                    circle_outline_color=args.circle_outline_color,
                     grayscale=args.grayscale,
                     gray_black_magnitude=args.gray_black)
     
@@ -597,29 +621,38 @@ def main():
                 print("Error: each --stacked-sizes value must be at least 1.")
                 sys.exit(1)
 
+            # color per panel: independents (centered), Democrats (left), Republicans (right).
+            # In grayscale mode: Republicans black, Democrats white, Independents gray.
             rows_spec = [
-                (n_top, 0.0, 1.5, f'μ = 0, σ = 1.5, n = {n_top}'),
-                (n_mid, -1.0, 1.0, f'μ = −1, σ = 1, n = {n_mid}'),
-                (n_bot, 1.0, 1.0, f'μ = +1, σ = 1, n = {n_bot}'),
+                (n_top, 0.0, 1.5, '#808080' if args.grayscale else '#8000ff', 'Independents'),
+                (n_mid, -1.0, 1.0, '#ffffff' if args.grayscale else '#0000ff', 'Democrats'),
+                (n_bot, 1.0, 1.0, '#000000' if args.grayscale else '#ff0000', 'Republicans'),
             ]
             custom_ticks = parse_custom_xtick_labels(args)
             if custom_ticks:
                 ideology_labels, ideology_values = custom_ticks
             else:
-                tick_vals = np.linspace(args.min, args.max, 5)
-                ideology_labels = [f'{t:.1f}' for t in tick_vals]
-                ideology_values = tick_vals.tolist()
+                ideology_labels = IDEOLOGY_WORD_LABELS
+                ideology_values = np.linspace(
+                    args.min, args.max, len(IDEOLOGY_WORD_LABELS)
+                ).tolist()
 
             panels = []
-            for n_samp, mu, sigma, subtitle in rows_spec:
+            for n_samp, mu, sigma, panel_color, subtitle in rows_spec:
                 vals = stratified_quantile_samples(
                     n_samp,
                     norm(loc=mu, scale=sigma),
                     finite_last_quantile=True,
                 )
-                dp = histogram.create_data_points(vals, [''] * len(vals))
+                dp = histogram.create_data_points(
+                    vals, [''] * len(vals), [panel_color] * len(vals)
+                )
                 pos, counts = histogram.calculate_circle_positions(dp)
-                max_h = histogram._panel_height_from_counts(counts)
+                # Compact y-range: hug the top of the tallest stack, leaving just
+                # enough margin to clear the topmost circle (bars start at y=25).
+                tallest = max(counts, default=0)
+                top_edge = 25 + max(tallest - 1, 0) * histogram.spacing + histogram.diameter
+                max_h = top_edge + histogram.radius
                 panels.append((pos, max_h, subtitle))
 
             data_heights = [p[1] for p in panels]
@@ -668,14 +701,88 @@ def main():
                     subtitle,
                     show_x_axis=(i == len(panels) - 1),
                 )
-            if args.title != 'Histogram':
-                fig.suptitle(
-                    args.title,
-                    fontsize=args.title_font_size + 2,
-                    fontweight='bold',
-                )
-                fig.subplots_adjust(top=0.93)
+            # Panels are self-labeled (Independents/Democrats/Republicans), so the
+            # stacked-normals figure intentionally has no overall title.
             out_path = args.output or 'stacked_normals.png'
+            plt.savefig(out_path, dpi=300, bbox_inches='tight')
+            if args.display:
+                plt.show()
+            else:
+                plt.close()
+            return
+
+        if args.combined_normals:
+            from scipy.stats import norm
+            from sampling_utils import stratified_quantile_samples
+
+            try:
+                size_parts = [p.strip() for p in args.stacked_sizes.split(',')]
+                if len(size_parts) != 3:
+                    raise ValueError('need exactly three values')
+                n_top, n_mid, n_bot = (int(p) for p in size_parts)
+            except ValueError:
+                print(
+                    "Error: --stacked-sizes must be three comma-separated integers "
+                    "(e.g. 1000,2000,2000)."
+                )
+                sys.exit(1)
+            if min(n_top, n_mid, n_bot) < 1:
+                print("Error: each --stacked-sizes value must be at least 1.")
+                sys.exit(1)
+
+            # In grayscale mode: Republicans black, Democrats white, Independents gray.
+            # Draw order = stacking order (bottom first): Republicans, then Democrats,
+            # then Independents on top. --stacked-sizes maps to (Independents, Democrats,
+            # Republicans), matching the stacked-normals panel order.
+            groups_spec = [
+                (n_bot, 1.0, 1.0, '#000000' if args.grayscale else '#ff0000'),   # Republicans
+                (n_mid, -1.0, 1.0, '#ffffff' if args.grayscale else '#0000ff'),  # Democrats
+                (n_top, 0.0, 1.5, '#808080' if args.grayscale else '#8000ff'),   # Independents
+            ]
+
+            custom_ticks = parse_custom_xtick_labels(args)
+            if custom_ticks:
+                ideology_labels, ideology_values = custom_ticks
+            else:
+                ideology_labels = IDEOLOGY_WORD_LABELS
+                ideology_values = np.linspace(
+                    args.min, args.max, len(IDEOLOGY_WORD_LABELS)
+                ).tolist()
+
+            data_points = []
+            for n_samp, mu, sigma, color in groups_spec:
+                vals = stratified_quantile_samples(
+                    n_samp,
+                    norm(loc=mu, scale=sigma),
+                    finite_last_quantile=True,
+                )
+                data_points.extend(
+                    histogram.create_data_points(
+                        vals, [''] * len(vals), [color] * len(vals)
+                    )
+                )
+
+            pos, counts = histogram.calculate_circle_positions(data_points)
+            # Compact y-range: hug the top of the tallest stack (bars start at y=25).
+            tallest = max(counts, default=0)
+            top_edge = 25 + max(tallest - 1, 0) * histogram.spacing + histogram.diameter
+            max_h = top_edge + histogram.radius
+
+            fig, ax = plt.subplots(
+                figsize=(histogram.width / 100, max_h / 100), dpi=100
+            )
+            histogram.draw_panel_on_axes(
+                ax,
+                pos,
+                max_h,
+                ideology_labels,
+                ideology_values,
+                args.xlabel,
+                args.title if args.title != 'Histogram' else '',
+                show_x_axis=True,
+            )
+            plt.tight_layout()
+            out_path = args.output or 'combined_normals.png'
             plt.savefig(out_path, dpi=300, bbox_inches='tight')
             if args.display:
                 plt.show()
@@ -731,12 +838,12 @@ def main():
                 ideology_values = tick_vals.tolist()
                 ideology_labels = [f'{t:.1f}' for t in tick_vals]
             elif args.nominate or args.hsall:
-                # For nominate mode, use -1 to 1 range
-                ideology_labels = ['-1.0', '-0.5', '0.0', '0.5', '1.0']
+                # Nominate ideology (-1 to 1 range): word labels left to right.
+                ideology_labels = IDEOLOGY_WORD_LABELS
                 ideology_values = [-1.0, -0.5, 0.0, 0.5, 1.0]
             else:
-                # For winner_ideology mode, use -2 to 2 range
-                ideology_labels = ['-2', '-1', '0', '1', '2']
+                # Winner_ideology mode (-2 to 2 range): word labels left to right.
+                ideology_labels = IDEOLOGY_WORD_LABELS
                 ideology_values = [-2.0, -1.0, 0.0, 1.0, 2.0]
 
         # Generate histogram

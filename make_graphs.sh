@@ -21,6 +21,9 @@ for hc in color gray ; do
 	python ideology_histogram.py $hgrayflag --title-font-size=18 --xlabel 'Distribution of Member Ideology (Population Sigma)' --radius $radius --title "Congressional Ideology With Top-2" --output $odir/top-2-ideology$hgray.png $odir/results-top-2.json > $odir/top-2-hist$hgray.out 2>&1&
 	python ideology_histogram.py $hgrayflag --title-font-size=18 --xlabel 'Distribution of Member Ideology (Population Sigma)' --radius $radius --title "Congressional Ideology With Top-5 Instant Runoff" --output $odir/irv-ideology$hgray.png $odir/results-irv.json > $odir/irv-hist$hgray.out 2>&1&
 	python ideology_histogram.py $hgrayflag --xlabel 'Distribution of Member Ideology (Population Sigma)' --radius $radius --title "Simulated Congressional Ideology With Consensus Voting" --output $odir/condorcet-ideology$hgray.png $odir/results-condorcet.json > $odir/condorcet-hist$hgray.out 2>&1&
+
+	python ideology_histogram.py $hgrayflag --radius 3 --combined-normals --min -5 --max 5 --title "Combined Voters by Ideology"   --xlabel="Left-Right Partisanship" --output $odir/combined-voters$hgray.png > $odir/combined-voters$hgray.out 2>&1 &
+	python ideology_histogram.py $hgrayflag --radius 3 --stacked-normals  --min -5 --max 5 --title "Voters by Ideology"            --xlabel="Left-Right Partisanship" --output $odir/stacked-voters$hgray.png  > $odir/stacked-voters$hgray.out 2>&1 &
 done
 
 
