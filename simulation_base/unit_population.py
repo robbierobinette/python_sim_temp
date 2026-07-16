@@ -50,8 +50,10 @@ class UnitPopulation:
     def create_from_lean(dvr: DistrictVotingRecord, lean: float, partisanship: float, stddev: float, 
                         skew_factor: float, n_voters: int, gaussian_generator: GaussianGenerator) -> CombinedPopulation:
         """Create population from lean value."""
-        r_pct = 0.5 + (lean / 2 / 100)
-        d_pct = 0.5 - (lean / 2 / 100)
+        # R+5 means Republicans get 5% above 50% (55/45), so lean maps directly
+        # to the percentage-point offset from 50% — no halving.
+        r_pct = 0.5 + (lean / 100)
+        d_pct = 0.5 - (lean / 100)
         return UnitPopulation.create_from_percentages(
             dvr, d_pct, r_pct, partisanship, stddev, skew_factor, n_voters, gaussian_generator
         )

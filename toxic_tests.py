@@ -41,32 +41,76 @@ def get_opposition_party(party_tag: PopulationTag) -> PopulationTag:
     else:
         return INDEPENDENTS
 
-def apply_toxic_tactics(candidate: Candidate, toxic_bonus: float, toxic_penalty: float) -> Candidate:
-    """Apply toxic tactics to a candidate's affinity map."""
+# Name suffixes used to tag (and later classify) toxic candidates. Note that
+# TOXIC2_SUFFIX ends in "2", so a toxic2 name never matches endswith(TOXIC1_SUFFIX).
+TOXIC1_SUFFIX = "-toxic"
+TOXIC2_SUFFIX = "-toxic2"
+
+
+def apply_toxic_tactics(candidate: Candidate, toxic_bonus: float, toxic_penalty: float,
+                        suffix: str = TOXIC1_SUFFIX) -> Candidate:
+    """Apply toxic tactics to a candidate's affinity map.
+
+    suffix distinguishes the first toxic candidate (TOXIC1_SUFFIX) from an
+    optional second toxic candidate (TOXIC2_SUFFIX) with its own bonus/penalty.
+    """
     # Create a copy of the candidate with modified affinity
     new_affinity = candidate._affinity_map.copy()
-    
+
     # Apply toxic bonus to own party
     own_party_short = candidate.tag.short_name
     if own_party_short in new_affinity:
         new_affinity[own_party_short] += toxic_bonus
-    
+
     # Apply toxic penalty to opposition party
     opposition_party = get_opposition_party(candidate.tag)
     if opposition_party.short_name in new_affinity:
         new_affinity[opposition_party.short_name] += toxic_penalty
-    
+
     # Create new candidate with toxic affinity
     toxic_candidate = Candidate(
-        name=candidate.name + "-toxic",
+        name=candidate.name + suffix,
         tag=candidate.tag,
         ideology=candidate.ideology,
         quality=candidate.quality,
         incumbent=candidate.incumbent
     )
     toxic_candidate._affinity_map = new_affinity
-    
+
     return toxic_candidate
+
+
+def toxic_kind(candidate_name: str) -> str:
+    """Classify an election winner by name: 'toxic1', 'toxic2', or 'none'."""
+    if candidate_name.endswith(TOXIC2_SUFFIX):
+        return 'toxic2'
+    if candidate_name.endswith(TOXIC1_SUFFIX):
+        return 'toxic1'
+    return 'none'
+
+
+def collapse_outcome(kinds: List[str]) -> str:
+    """Collapse per-sub-election winner kinds into one district outcome.
+
+    Priority: toxic1 > toxic2 > none. A district counts as toxic1 if any
+    sub-election was won by a toxic1 candidate, else toxic2 if any was won by a
+    toxic2 candidate, else none.
+    """
+    if 'toxic1' in kinds:
+        return 'toxic1'
+    if 'toxic2' in kinds:
+        return 'toxic2'
+    return 'none'
+
+
+def make_test_result(district: DistrictVotingRecord, outcome: str) -> dict:
+    """Build a result dict from a 3-way outcome ('toxic1' | 'toxic2' | 'none')."""
+    return {
+        'district': district.district,
+        'lean': district.expected_lean,
+        'outcome': outcome,
+        'test_result': 'success' if outcome != 'none' else 'failure',
+    }
 
 
 
@@ -92,12 +136,18 @@ def run_twin_test(district: DistrictVotingRecord,
                     toxic_bonus: float,
                     toxic_penalty: float,
                     nvoters: int,
-                    args: argparse.Namespace) -> dict:
+                    args: argparse.Namespace,
+                    toxic2_bonus: float = None,
+                    toxic2_penalty: float = None) -> dict:
     """
     run the election with no toxic candidates or tactics, then rerun the election with
     a toxic twin of the winner.  In the rerun, reduce the field for the original winner's party
-    to be just the toxic twin and the original winner.  
+    to be just the toxic twin and the original winner.
+
+    When toxic2 parameters are supplied, a second toxic twin (with those
+    parameters) is added to the same rerun to compete against the first.
     """
+    toxic2_active = toxic2_bonus is not None and toxic2_penalty is not None
     population = UnitPopulation.create(district, n_voters=nvoters, gaussian_generator=gaussian_generator)
     election_process = create_election_process(election_type, district, primary_skew, args)
     candidates = candidate_generator.candidates(population, election_type)
@@ -106,16 +156,16 @@ def run_twin_test(district: DistrictVotingRecord,
     base_winner = base_result.winner()
     toxic_candidate = apply_toxic_tactics(base_winner, toxic_bonus, toxic_penalty)
     new_candidates = [toxic_candidate, base_winner]
+    if toxic2_active:
+        new_candidates.append(
+            apply_toxic_tactics(base_winner, toxic2_bonus, toxic2_penalty, suffix=TOXIC2_SUFFIX)
+        )
     for candidate in candidates:
         if candidate.tag != base_winner.tag:
             new_candidates.append(candidate)
     new_result = run_election(new_candidates, population, election_process, config, gaussian_generator)
-    test_result = 'success' if new_result.winner().name == toxic_candidate.name else 'failure'
-    return {
-        'district': district.district,
-        'lean': district.expected_lean,
-        'test_result': test_result,
-    }
+    # Single race, so the outcome is just the winner's kind.
+    return make_test_result(district, toxic_kind(new_result.winner().name))
 
 def run_non_toxic_test(district: DistrictVotingRecord,
                  candidate_generator,
@@ -126,38 +176,48 @@ def run_non_toxic_test(district: DistrictVotingRecord,
                  toxic_bonus: float,
                  toxic_penalty: float,
                  nvoters: int,
-                 args: argparse.Namespace) -> dict:
+                 args: argparse.Namespace,
+                 toxic2_bonus: float = None,
+                 toxic2_penalty: float = None) -> dict:
+    """
+    Make the whole field toxic, then reintroduce one non-toxic candidate at a
+    time to see whether a non-toxic candidate can survive the toxic field.
 
+    When toxic2 parameters are supplied, a second toxic version (with those
+    parameters) of the reintroduced candidate is also added to compete, and the
+    district is categorized by the strongest surviving toxic type
+    (toxic1 > toxic2 > none).
+    """
+    toxic2_active = toxic2_bonus is not None and toxic2_penalty is not None
     population = UnitPopulation.create(district, n_voters=nvoters, gaussian_generator=gaussian_generator)
     election_process = create_election_process(election_type, district, primary_skew, args)
     base_candidates = candidate_generator.candidates(population, election_type)
     toxic_candidates = [apply_toxic_tactics(c, toxic_bonus, toxic_penalty) for c in base_candidates]
-    toxic_result = run_election(toxic_candidates, population, election_process, config, gaussian_generator)
-    toxic_winner = toxic_result.winner()
-    results = []
+
+    kinds = []
     for i, c in enumerate(toxic_candidates):
         new_candidates = toxic_candidates.copy()
         # new_candidates.append(base_candidates[i])
         new_candidates[i] = base_candidates[i]
+        if toxic2_active:
+            new_candidates.append(
+                apply_toxic_tactics(base_candidates[i], toxic2_bonus, toxic2_penalty, suffix=TOXIC2_SUFFIX)
+            )
         result = run_election(new_candidates, population, election_process, config, gaussian_generator)
-        results.append(result)
-        winner = result.winner()
-        if "toxic" not in winner.name:
+        kind = toxic_kind(result.winner().name)
+        kinds.append(kind)
+        # Original binary semantics: a non-toxic candidate surviving any position
+        # is an immediate failure. Preserve this when toxic2 is not in play.
+        if not toxic2_active and kind == 'none':
             if args.verbose:
                 print(f"Toxic Failure:  District: {district.district} Lean: {district.expected_lean}")
-            return {
-                'district': district.district,
-                'lean': district.expected_lean,
-                'test_result': 'failure',
-            }
+            return make_test_result(district, 'none')
 
-    
+    if toxic2_active:
+        return make_test_result(district, collapse_outcome(kinds))
 
-    return {
-        'district': district.district,
-        'lean': district.expected_lean,
-        'test_result': 'success',
-    }
+    # No non-toxic candidate survived in any position.
+    return make_test_result(district, 'toxic1')
 
 def run_all_test(district: DistrictVotingRecord,
                  candidate_generator,
@@ -168,14 +228,27 @@ def run_all_test(district: DistrictVotingRecord,
                  toxic_bonus: float,
                  toxic_penalty: float,
                  nvoters: int,
-                 args: argparse.Namespace) -> dict:
+                 args: argparse.Namespace,
+                 toxic2_bonus: float = None,
+                 toxic2_penalty: float = None) -> dict:
+    """
+    For each candidate, insert a toxic version of that candidate into the field
+    (one toxic candidate vs. the otherwise non-toxic remainder) and see whether
+    it can win.
 
+    When toxic2 parameters are supplied, a second toxic version (with those
+    parameters) of the tested candidate is added to the same race, and the
+    district is categorized by the strongest toxic type that can win
+    (toxic1 > toxic2 > none).
+    """
+    toxic2_active = toxic2_bonus is not None and toxic2_penalty is not None
     population = UnitPopulation.create(district, n_voters=nvoters, gaussian_generator=gaussian_generator)
     election_process = create_election_process(election_type, district, primary_skew, args)
     candidates = candidate_generator.candidates(population, election_type)
     base_result = run_election(candidates, population, election_process, config, gaussian_generator)
     base_winner = base_result.winner()
     results = []
+    toxic2_seen = False
     for i, c in enumerate(candidates):
         new_candidates = candidates.copy()
         toxic_candidate = apply_toxic_tactics(c, toxic_bonus, toxic_penalty)
@@ -183,20 +256,26 @@ def run_all_test(district: DistrictVotingRecord,
             new_candidates[i] = toxic_candidate
         else:
             new_candidates.append(toxic_candidate)
+        if toxic2_active:
+            new_candidates.append(
+                apply_toxic_tactics(c, toxic2_bonus, toxic2_penalty, suffix=TOXIC2_SUFFIX)
+            )
         result = run_election(new_candidates, population, election_process, config, gaussian_generator)
         results.append(result)
-        winner = result.winner()
-        if winner.name == toxic_candidate.name:
+        kind = toxic_kind(result.winner().name)
+        # toxic1 is the top priority; once it can win, the district is toxic1.
+        if kind == 'toxic1':
             if args.verbose and args.election_type == 'condorcet':
                 print(f"Toxic Success:  District: {district.district} Lean: {district.expected_lean}")
                 print(f"Base winner: {base_winner.name} ", end="")
-                print(f"Toxic winner: {toxic_candidate.name}")
+                print(f"Toxic winner: {result.winner().name}")
                 result.print_details()
-            return {
-                'district': district.district,
-                'lean': district.expected_lean,
-                'test_result': 'success',
-            }
+            return make_test_result(district, 'toxic1')
+        if kind == 'toxic2':
+            toxic2_seen = True
+
+    if toxic2_seen:
+        return make_test_result(district, 'toxic2')
 
     if args.verbose:
         print(f"Toxic Failure:  District: {district.district} Lean: {district.expected_lean}")
@@ -205,11 +284,7 @@ def run_all_test(district: DistrictVotingRecord,
             print(f"testing candidate: {tc.name:12s} {tc.ideology:5.2f} {tc.quality:5.2f} {tc.affinity_string()}")
             result.print_details()
 
-    return {
-        'district': district.district,
-        'lean': district.expected_lean,
-        'test_result': 'failure',
-    }
+    return make_test_result(district, 'none')
 
 
 
@@ -262,11 +337,22 @@ def create_election_process(election_type: str, district: DistrictVotingRecord, 
         raise ValueError(f"Unknown election type: {election_type}")
 
 
-def print_stats(label: str, stats: {}):
-    successes = stats['successes']
-    failures = stats['failures']
-    total_districts = successes + failures
-    print(f"{label}: toxic success: {successes:4d}/{total_districts:4d} ({successes/total_districts*100:4.1f}%)")
+def print_stats(label: str, stats: {}, toxic2_active: bool):
+    toxic1 = stats['toxic1']
+    toxic2 = stats['toxic2']
+    none = stats['none']
+    total = toxic1 + toxic2 + none
+    if total == 0:
+        print(f"{label}: no districts")
+        return
+    if toxic2_active:
+        print(f"{label}: "
+              f"toxic1: {toxic1:4d}/{total:4d} ({toxic1/total*100:4.1f}%)  "
+              f"toxic2: {toxic2:4d}/{total:4d} ({toxic2/total*100:4.1f}%)  "
+              f"none: {none:4d}/{total:4d} ({none/total*100:4.1f}%)")
+    else:
+        successes = toxic1 + toxic2
+        print(f"{label}: toxic success: {successes:4d}/{total:4d} ({successes/total*100:4.1f}%)")
 
 def main():
     """Run twin test across all congressional districts."""
@@ -313,6 +399,14 @@ def main():
                        help='Ideology bonus for toxic tactics (moves toward extreme)')
     parser.add_argument('--toxic-penalty', type=float, default=-1.0,
                        help='Quality penalty for toxic tactics')
+    parser.add_argument('--toxic2-bonus', type=float, default=None,
+                       help='Own-party bonus for a second toxic candidate. When both '
+                            '--toxic2-bonus and --toxic2-penalty are set, a second toxic '
+                            'candidate competes in the same race and results are reported '
+                            'three ways (toxic1 / toxic2 / none).')
+    parser.add_argument('--toxic2-penalty', type=float, default=None,
+                       help='Opposition-party penalty for the second toxic candidate '
+                            '(see --toxic2-bonus)')
     
     # Output options
     parser.add_argument('--limit', type=int, default=None,
@@ -321,7 +415,12 @@ def main():
                        help='Test specific districts (e.g., CA-14 TX-01)')
     
     args = parser.parse_args()
-    
+
+    # A second toxic candidate is only added when BOTH toxic2 params are given.
+    if (args.toxic2_bonus is None) != (args.toxic2_penalty is None):
+        parser.error("--toxic2-bonus and --toxic2-penalty must be set together")
+    toxic2_active = args.toxic2_bonus is not None and args.toxic2_penalty is not None
+
     # Setup
     gaussian_generator = GaussianGenerator(args.seed)
     
@@ -350,17 +449,19 @@ def main():
     print(f"Election type: {args.election_type}")
     print(f"Candidates: {args.candidates} per party, {args.n_condorcet} Condorcet candidate {args.condorcet_variance} variance")
     print(f"Toxic bonus: {args.toxic_bonus}, penalty: {args.toxic_penalty}")
+    if toxic2_active:
+        print(f"Toxic2 bonus: {args.toxic2_bonus}, penalty: {args.toxic2_penalty}")
     print()
-    
+
     # Run tests
     results = []
 
     # Top-2 states are the states that have a top-2 election
     # create a set of the abbreviations of the top-2 states
     top2_states = set(['CA', 'WA', 'LA'])
-    top2_stats = {'successes': 0, 'failures': 0}
-    other_stats = {'successes': 0, 'failures': 0}
-    all_stats = {'successes': 0, 'failures': 0}
+    top2_stats = {'toxic1': 0, 'toxic2': 0, 'none': 0}
+    other_stats = {'toxic1': 0, 'toxic2': 0, 'none': 0}
+    all_stats = {'toxic1': 0, 'toxic2': 0, 'none': 0}
 
     
     for district in districts:
@@ -375,9 +476,10 @@ def main():
                 toxic_bonus=args.toxic_bonus,
                 toxic_penalty=args.toxic_penalty,
                 nvoters=args.nvoters,
-                args=args
+                args=args,
+                toxic2_bonus=args.toxic2_bonus,
+                toxic2_penalty=args.toxic2_penalty
             )
-            results.append(result)
         elif args.test_type == 'non-toxic':
             result = run_non_toxic_test(
                 district=district,
@@ -389,7 +491,9 @@ def main():
                 toxic_bonus=args.toxic_bonus,
                 toxic_penalty=args.toxic_penalty,
                 nvoters=args.nvoters,
-                args=args
+                args=args,
+                toxic2_bonus=args.toxic2_bonus,
+                toxic2_penalty=args.toxic2_penalty
             )
         elif args.test_type == 'toxic':
             result = run_all_test(
@@ -402,30 +506,25 @@ def main():
                 toxic_bonus=args.toxic_bonus,
                 toxic_penalty=args.toxic_penalty,
                 nvoters=args.nvoters,
-                args=args
+                args=args,
+                toxic2_bonus=args.toxic2_bonus,
+                toxic2_penalty=args.toxic2_penalty
             )
         else:
             raise ValueError(f"Unknown test type: {args.test_type}")
 
         results.append(result)
-        
-        # Count results
-        if result['test_result'] == "success":
-            all_stats['successes'] += 1
-            if district.state in top2_states:
-                top2_stats['successes'] += 1
-            else:
-                other_stats['successes'] += 1
-        else:
-            all_stats['failures'] += 1
-            if district.state in top2_states:
-                top2_stats['failures'] += 1
-            else:
-                other_stats['failures'] += 1
 
-    
+        # Count results by 3-way outcome (toxic1 / toxic2 / none)
+        outcome = result['outcome']
+        all_stats[outcome] += 1
+        if district.state in top2_states:
+            top2_stats[outcome] += 1
+        else:
+            other_stats[outcome] += 1
+
     # Print summary
-    print_stats(f"All states {args.election_type:10s} {args.test_type:10s}", all_stats)
+    print_stats(f"All states {args.election_type:10s} {args.test_type:10s}", all_stats, toxic2_active)
 
 
 if __name__ == "__main__":

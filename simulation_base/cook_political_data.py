@@ -110,25 +110,12 @@ class CookPoliticalData:
                 
                 # Get incumbent (handle different CSV column names)
                 incumbent = row.get('Member', row.get('Incumbent', ''))
-                
-                # Get party percentages (use actual values if available, otherwise approximate from lean)
-                if row.get('D%'):
-                    d_pct1 = float(row.get('D%', 0))
-                    r_pct1 = float(row.get('R%', 0))
-                else:
-                    # Approximate from expected lean
-                    d_pct1 = 50.0 - expected_lean / 2
-                    r_pct1 = 50.0 + expected_lean / 2
-                
+
                 # Create district record
                 district = DistrictVotingRecord(
                     district=district_name,
                     incumbent=incumbent,
                     expected_lean=expected_lean,
-                    d_pct1=d_pct1,
-                    r_pct1=r_pct1,
-                    d_pct2=d_pct1,
-                    r_pct2=r_pct1
                 )
                 
                 districts.append(district)

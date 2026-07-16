@@ -22,7 +22,7 @@ for e in primary irv condorcet custom ; do
 	fi
 	echo "$e candidates: $candidate_generator"
 
-	python toxicity_tests.py \
+	python toxic_tests.py \
 		--toxic-bonus $toxic_bonus \
 		--toxic-penalty $toxic_penalty \
 		--candidate-generator $candidate_generator  \

@@ -1,37 +1,15 @@
-Toxicity Tests for Election Simulations
-==================================================
-=== Running Toxicity Tests ===
-Analyzing 435 districts...
-
-Running toxicity tests...
-
-============================================================
-TOXICITY TEST RESULTS
-============================================================
-
-Toxicity Parameters:
-  Toxic Bonus (own party): +0.25
-  Toxic Penalty (opposition): -1.0
-
-=== NON-TOXIC BASE ELECTIONS ===
-Districts analyzed: 435
-  Toxic success: 74 (17.0%)
-    - Toxic twin wins: 0 (0.0%)
-    - Opposition wins: 0 (0.0%)
-    - Opponent toxic wins: 74 (17.0%)
-  Third candidate wins: 0 (0.0%)
-  Original winner wins: 361 (83.0%)
-
-=== TOXIC BASE ELECTIONS ===
-Districts analyzed: 435
-  Non-toxic success: 435 (100.0%)
-    - Non-toxic twin wins: 435 (100.0%)
-    - Opposition wins: 0 (0.0%)
-  Original winner wins: 0 (0.0%)
-
-=== SUMMARY ===
-  Percentage of toxic success: 17.0%
-  Percentage of non-toxic success: 100.0%
-  Percentage of toxic twin success: 0.0%
-
-Results saved to tt-out/xx/results-condorcet.json
+usage: toxic_tests.py [-h] [--data-file DATA_FILE] [--seed SEED] [--verbose]
+                      [--election-type {primary,irv,condorcet,custom,top-2}]
+                      [--test-type {twin,non-toxic,toxic}]
+                      [--primary-skew PRIMARY_SKEW]
+                      [--uncertainty UNCERTAINTY] [--nvoters NVOTERS]
+                      [--candidate-generator {partisan,condorcet,normal-partisan}]
+                      [--candidates CANDIDATES]
+                      [--ideology-variance IDEOLOGY_VARIANCE]
+                      [--quality-variance QUALITY_VARIANCE]
+                      [--n-condorcet N_CONDORCET]
+                      [--condorcet-variance CONDORCET_VARIANCE]
+                      [--toxic-bonus TOXIC_BONUS]
+                      [--toxic-penalty TOXIC_PENALTY] [--limit LIMIT]
+                      [--districts DISTRICTS [DISTRICTS ...]]
+toxic_tests.py: error: unrecognized arguments: --output tt-out/xx/results-condorcet.json --plot-dir tt-out/xx/condorcet
